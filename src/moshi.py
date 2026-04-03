@@ -109,7 +109,11 @@ class Moshi:
 
         @web_app.get("/status")
         async def status():
-            return Response(status_code=200)
+            try:
+                return Response(status_code=200)
+            except Exception as e:
+                print(f"Error in status: {e}")
+                raise e
 
         @web_app.websocket("/ws")
         async def websocket(ws: WebSocket):
@@ -127,87 +131,99 @@ class Moshi:
                     """
                     Receives Opus stream across websocket, appends into opus_stream_inboun
                     """
-                    while True:
-                        data = await ws.receive_bytes()
+                    try:
+                        while True:
+                            data = await ws.receive_bytes()
 
-                        if not isinstance(data, bytes):
-                            print("received non-bytes message")
-                            continue
-                        if len(data) == 0:
-                            print("received empty message")
-                            continue
-                        self.opus_stream_inbound.append_bytes(data)
+                            if not isinstance(data, bytes):
+                                print("received non-bytes message")
+                                continue
+                            if len(data) == 0:
+                                print("received empty message")
+                                continue
+                            self.opus_stream_inbound.append_bytes(data)
+                    except Exception as e:
+                        print(f"Error in recv_loop: {e}")
+                        raise e
 
                 async def inference_loop():
                     """
                     Runs streaming inference on inbound data, and if any response audio is created, appends it to the outbound stream
                     """
-                    all_pcm_data = None
-                    while True:
-                        await asyncio.sleep(0.001)
-                        pcm = self.opus_stream_inbound.read_pcm()
-                        if pcm is None:
-                            continue
-                        if len(pcm) == 0:
-                            continue
+                    try:
+                        all_pcm_data = None
+                        while True:
+                            await asyncio.sleep(0.001)
+                            pcm = self.opus_stream_inbound.read_pcm()
+                            if pcm is None:
+                                continue
+                            if len(pcm) == 0:
+                                continue
 
-                        if pcm.shape[-1] == 0:
-                            continue
-                        if all_pcm_data is None:
-                            all_pcm_data = pcm
-                        else:
-                            all_pcm_data = np.concatenate((all_pcm_data, pcm))
+                            if pcm.shape[-1] == 0:
+                                continue
+                            if all_pcm_data is None:
+                                all_pcm_data = pcm
+                            else:
+                                all_pcm_data = np.concatenate((all_pcm_data, pcm))
 
-                        # infer on each frame
-                        while all_pcm_data.shape[-1] >= self.frame_size:
-                            t0 = time.time()
+                            # infer on each frame
+                            while all_pcm_data.shape[-1] >= self.frame_size:
+                                t0 = time.time()
 
-                            chunk = all_pcm_data[: self.frame_size]
-                            all_pcm_data = all_pcm_data[self.frame_size :]
+                                chunk = all_pcm_data[: self.frame_size]
+                                all_pcm_data = all_pcm_data[self.frame_size :]
 
-                            chunk = torch.from_numpy(chunk)
-                            chunk = chunk.to(device=self.device)[None, None]
+                                chunk = torch.from_numpy(chunk)
+                                chunk = chunk.to(device=self.device)[None, None]
 
-                            # inference on audio chunk
-                            codes = self.mimi.encode(chunk)
+                                # inference on audio chunk
+                                codes = self.mimi.encode(chunk)
 
-                            # language model inference against encoded audio
-                            for c in range(codes.shape[-1]):
-                                tokens = self.lm_gen.step(codes[:, :, c : c + 1])
+                                # language model inference against encoded audio
+                                for c in range(codes.shape[-1]):
+                                    tokens = self.lm_gen.step(codes[:, :, c : c + 1])
 
-                                if tokens is None:
-                                    # model is silent
-                                    continue
+                                    if tokens is None:
+                                        # model is silent
+                                        continue
 
-                                assert tokens.shape[1] == self.lm_gen.lm_model.dep_q + 1
-                                main_pcm = self.mimi.decode(tokens[:, 1:])
-                                main_pcm = main_pcm.cpu()
-                                self.opus_stream_outbound.append_pcm(
-                                    main_pcm[0, 0].numpy()
-                                )
+                                    assert tokens.shape[1] == self.lm_gen.lm_model.dep_q + 1
+                                    main_pcm = self.mimi.decode(tokens[:, 1:])
+                                    main_pcm = main_pcm.cpu()
+                                    self.opus_stream_outbound.append_pcm(
+                                        main_pcm[0, 0].numpy()
+                                    )
 
-                                text_token = tokens[0, 0, 0].item()
-                                if text_token not in (0, 3):
-                                    text = self.text_tokenizer.id_to_piece(text_token)
-                                    text = text.replace("▁", " ")
-                                    msg = b"\x02" + bytes(
-                                        text, encoding="utf8"
-                                    )  # prepend "\x02" as a tag to indicate text
-                                    await ws.send_bytes(msg)
+                                    text_token = tokens[0, 0, 0].item()
+                                    if text_token not in (0, 3):
+                                        text = self.text_tokenizer.id_to_piece(text_token)
+                                        text = text.replace("▁", " ")
+                                        msg = b"\x02" + bytes(
+                                            text, encoding="utf8"
+                                        )  # prepend "\x02" as a tag to indicate text
+                                        await ws.send_bytes(msg)
+                    except Exception as e:
+                        print(f"Error in inference_loop: {e}")
+                        raise e
 
                 async def send_loop():
                     """
                     Reads outbound data, and sends it across websocket
                     """
-                    while True:
-                        await asyncio.sleep(0.001)
-                        msg = self.opus_stream_outbound.read_bytes()
-                        if msg is None:
-                            continue
-                        if len(msg) == 0:
-                            continue
-                        msg = b"\x01" + msg  # prepend "\x01" as a tag to indicate audio
-                        await ws.send_bytes(msg)
+                    try:
+                        while True:
+                            await asyncio.sleep(0.001)
+                            msg = self.opus_stream_outbound.read_bytes()
+                            if msg is None:
+                                continue
+                            if len(msg) == 0:
+                                continue
+                            msg = b"\x01" + msg  # prepend "\x01" as a tag to indicate audio
+                            await ws.send_bytes(msg)
+                    except Exception as e:
+                        print(f"Error in send_loop: {e}")
+                        raise e
 
                 # This runs all the loops concurrently
                 try:

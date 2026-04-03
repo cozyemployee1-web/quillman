@@ -123,17 +123,21 @@ class Connection:
         Async loop for decoding audio from the websocket into raw pcm audio, and queueing it for playback
         '''
 
-        all_pcm_data = None
-        while not shutdown_flag.is_set():
-            await asyncio.sleep(0.001)
-            pcm = self.opus_reader.read_pcm()
-            if all_pcm_data is None:
-                all_pcm_data = pcm
-            else:
-                all_pcm_data = np.concatenate((all_pcm_data, pcm))
-            while all_pcm_data.shape[-1] >= self.frame_size:
-                self.out_queue.put(all_pcm_data[: self.frame_size])
-                all_pcm_data = np.array(all_pcm_data[self.frame_size :])
+        try:
+            all_pcm_data = None
+            while not shutdown_flag.is_set():
+                await asyncio.sleep(0.001)
+                pcm = self.opus_reader.read_pcm()
+                if all_pcm_data is None:
+                    all_pcm_data = pcm
+                else:
+                    all_pcm_data = np.concatenate((all_pcm_data, pcm))
+                while all_pcm_data.shape[-1] >= self.frame_size:
+                    self.out_queue.put(all_pcm_data[: self.frame_size])
+                    all_pcm_data = np.array(all_pcm_data[self.frame_size :])
+        except Exception as e:
+            print(f"Error in decoder_loop: {e}")
+            raise e
 
 
     async def run(self):
