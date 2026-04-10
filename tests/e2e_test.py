@@ -28,48 +28,64 @@ async def ensure_server_ready():
                 pass
 
 async def run():
-    await ensure_server_ready()
+    try:
+        await ensure_server_ready()
 
-    send_chunks = []
-    recv_chunks = []
+        send_chunks = []
+        recv_chunks = []
 
-    files = os.listdir(Path(__file__).parent / "e2e_in")
-    files.sort()
-    for chunk_file in files:
-        with open(Path(__file__).parent / "e2e_in" / chunk_file, "rb") as f:
-            data = f.read()
-            send_chunks.append(data)
+        files = os.listdir(Path(__file__).parent / "e2e_in")
+        files.sort()
+        for chunk_file in files:
+            with open(Path(__file__).parent / "e2e_in" / chunk_file, "rb") as f:
+                data = f.read()
+                send_chunks.append(data)
 
-    print("Connecting to", endpoint + "ws")
-    async with aiohttp.ClientSession() as session:
-        async with session.ws_connect(endpoint + "ws") as ws:
-            print("Connection established.")
-            
-            async def send_loop():
-                for chunk in send_chunks:
-                    await asyncio.sleep(0.1)
-                    await ws.send_bytes(chunk)
-                    print("Sent chunk, len:", len(chunk))
+        print("Connecting to", endpoint + "ws")
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(endpoint + "ws") as ws:
+                print("Connection established.")
 
-            async def recv_loop():
-                async for msg in ws:
-                    if shutdown_flag.is_set():
-                        break
-                    data = msg.data
-                    if not isinstance(data, bytes) or len(data) == 0:
-                        continue
-                    print("Received chunk, len:", len(data))
-                    recv_chunks.append(data)
+                async def send_loop():
+                    try:
+                        for chunk in send_chunks:
+                            await asyncio.sleep(0.1)
+                            await ws.send_bytes(chunk)
+                            print("Sent chunk, len:", len(chunk))
+                    except Exception as e:
+                        print(f"Error in send_loop: {e}")
+                        raise e
 
-            async def timeout_loop():
-                await asyncio.sleep(10)
-                shutdown_flag.set()
-                await ws.close()
-        
-            await asyncio.gather(send_loop(), recv_loop(), timeout_loop())
+                async def recv_loop():
+                    try:
+                        async for msg in ws:
+                            if shutdown_flag.is_set():
+                                break
+                            data = msg.data
+                            if not isinstance(data, bytes) or len(data) == 0:
+                                continue
+                            print("Received chunk, len:", len(data))
+                            recv_chunks.append(data)
+                    except Exception as e:
+                        print(f"Error in recv_loop: {e}")
+                        raise e
 
-    assert(len(recv_chunks) >= 3) # Opus sends two headers always, so at least three should be received for healthy inference
-    print("Done")
+                async def timeout_loop():
+                    try:
+                        await asyncio.sleep(10)
+                        shutdown_flag.set()
+                        await ws.close()
+                    except Exception as e:
+                        print(f"Error in timeout_loop: {e}")
+                        raise e
+
+                await asyncio.gather(send_loop(), recv_loop(), timeout_loop())
+
+        assert(len(recv_chunks) >= 3) # Opus sends two headers always, so at least three should be received for healthy inference
+        print("Done")
+    except Exception as e:
+        print(f"Error in run: {e}")
+        raise e
 
 if __name__ == "__main__":
     asyncio.run(run())
